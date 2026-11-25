@@ -33,6 +33,8 @@ _TABLES = (
     "evidence_test_timings",
     "evidence_test_stats",
     "evidence_query_counts",
+    "evidence_route_latency",
+    "evidence_statement_stats",
     "symbol_hotness",
 )
 
@@ -300,6 +302,8 @@ def test_keys_are_the_reviewed_ones() -> None:
         "evidence_query_counts": [
             "run_id", "scope_kind", "scope_id", "site_symbol_id", "statement_fp",
         ],
+        "evidence_route_latency": ["run_id", "method", "route"],
+        "evidence_statement_stats": ["run_id", "statement_fp"],
         "symbol_hotness": ["repository_id", "symbol_id"],
     }
     for name in _TABLES:
@@ -420,3 +424,24 @@ def test_test_timings_first_in_class_migration_matches_the_model_and_downgrades(
     assert _columns(migrated, "evidence_test_timings") == _columns(created, "evidence_test_timings")
     command.downgrade(config, "0135")
     assert "first_in_class" not in _columns(migrated, "evidence_test_timings")
+
+
+def test_production_kinds_migration_matches_the_models_and_downgrades(tmp_path: Path) -> None:
+    migrated = tmp_path / "migrated.db"
+    created = tmp_path / "created.db"
+    _init_db(created)
+    config = _alembic_config(migrated)
+    command.upgrade(config, "head")
+    production = ("evidence_route_latency", "evidence_statement_stats", "evidence_runs")
+    for table in production:
+        assert _columns(migrated, table) == _columns(created, table), table
+
+    command.downgrade(config, "0144")
+    assert _columns(migrated, "evidence_route_latency") == {}
+    assert _columns(migrated, "evidence_statement_stats") == {}
+    assert not {"window_start", "window_end", "base_commit_sha"} & set(
+        _columns(migrated, "evidence_runs")
+    )
+    command.upgrade(config, "head")
+    for table in production:
+        assert _columns(migrated, table) == _columns(created, table), table

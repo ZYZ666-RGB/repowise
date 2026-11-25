@@ -67,7 +67,8 @@ _PROVENANCE = RunProvenance(
 
 
 def snapshot(kind: str) -> dict:
-    text = (FIXTURES / f"{kind}.json").read_text(encoding="utf-8")
+    # The run key digests the bytes: line endings a checkout chose must not move it.
+    text = (FIXTURES / f"{kind}.json").read_text(encoding="utf-8").replace("\r\n", "\n")
     doc = place_test_entries(parse_evidence(text), list(_BY_FILE))
     joined = join_entries(doc, _BY_FILE, _ORIGINS, _CHANGED)
     rows, truncated = cap_rows(doc.kind, [dict(r) for r in joined.rows], _CAPS)
@@ -93,10 +94,19 @@ def _dump(value: object) -> str:
     return json.dumps(value, sort_keys=True, indent=1)
 
 
+#: Document fields added after the golden was written, unset by these files.
+_LATER_FIELDS = ("window_start", "window_end", "base_commit_sha")
+
+
 @pytest.mark.parametrize("kind", KINDS)
 def test_a_v1_kind_reads_joins_and_stores_as_before_the_registry(kind: str) -> None:
-    golden = json.loads(GOLDEN.read_text(encoding="utf-8"))
-    assert _dump(snapshot(kind)) == _dump(golden[kind])
+    golden = json.loads(GOLDEN.read_text(encoding="utf-8"))[kind]
+    now = snapshot(kind)
+    # A field the document gained reads as absent; nothing else may move.
+    for name in _LATER_FIELDS:
+        assert now["document"].pop(name) is None
+        golden["document"].pop(name, None)
+    assert _dump(now) == _dump(golden)
 
 
 if __name__ == "__main__":  # pragma: no cover - regenerates the golden on purpose

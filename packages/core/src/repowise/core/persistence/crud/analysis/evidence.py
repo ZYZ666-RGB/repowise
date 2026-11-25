@@ -20,12 +20,12 @@ from typing import TYPE_CHECKING, Any, cast
 from sqlalchemy import Table, delete, func, insert, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ....evidence.kinds import STORE_TABLES, evidence_kinds
 from ...models import (
+    Base,
     EvidenceBenchmarkResult,
-    EvidenceQueryCount,
     EvidenceRun,
     EvidenceSymbolCost,
-    EvidenceTestTiming,
     SymbolHotness,
     WorkloadHotness,
     _new_uuid,
@@ -36,12 +36,16 @@ from .._shared import _BATCH_SIZE
 if TYPE_CHECKING:
     from ....evidence.hotness import CostFacts, RunFacts
 
-#: The table that holds a run's rows, by the run's evidence kind.
+
+def evidence_row_table(kind: str) -> Table | None:
+    """The table that holds a run's rows, by the run's evidence kind (``evidence.kinds``)."""
+    spec = evidence_kinds.get(kind)
+    return None if spec is None else Base.metadata.tables[spec.table]
+
+
+#: :func:`evidence_row_table` of every kind registered at import (the built-in ones).
 EVIDENCE_ROW_TABLES: dict[str, Table] = {
-    "profile": EvidenceSymbolCost.__table__,  # type: ignore[dict-item]
-    "benchmark": EvidenceBenchmarkResult.__table__,  # type: ignore[dict-item]
-    "test_timing": EvidenceTestTiming.__table__,  # type: ignore[dict-item]
-    "query_count": EvidenceQueryCount.__table__,  # type: ignore[dict-item]
+    name: Base.metadata.tables[spec.table] for name, spec in evidence_kinds.items()
 }
 
 
@@ -80,7 +84,7 @@ async def save_evidence_run(
     workload's newest run (:func:`prune_evidence_runs`).
     """
     kind = run["kind"]
-    table = EVIDENCE_ROW_TABLES.get(kind)
+    table = evidence_row_table(kind)
     if table is None:
         raise ValueError(f"unknown evidence kind {kind!r}")
     if history_runs < 1 or max_runs < 1:
@@ -226,7 +230,7 @@ async def delete_evidence_runs(session: AsyncSession, run_ids: list[str]) -> Non
     """
     for i in range(0, len(run_ids), _BATCH_SIZE):
         chunk = run_ids[i : i + _BATCH_SIZE]
-        for table in EVIDENCE_ROW_TABLES.values():
+        for table in (Base.metadata.tables[name] for name in STORE_TABLES):
             await session.execute(delete(table).where(table.c.run_id.in_(chunk)))
         await session.execute(delete(EvidenceRun).where(EvidenceRun.id.in_(chunk)))
 
@@ -602,6 +606,7 @@ __all__ = [
     "EVIDENCE_ROW_TABLES",
     "EvidenceWrite",
     "delete_evidence_runs",
+    "evidence_row_table",
     "hotness_for_symbols",
     "hotness_inputs",
     "list_evidence_runs",
