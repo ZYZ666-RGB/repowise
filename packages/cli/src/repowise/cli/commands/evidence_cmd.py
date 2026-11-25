@@ -386,15 +386,10 @@ def _report_stored(
     verb = "Restamped" if restamped else "Stored"
     commit = summary["commit_sha"]
     at = commit[:12] if commit else "an unknown deployed commit"
-    window = summary.get("window")
-    over = ""
-    if window and (window["start"] or window["end"]):
-        over = f" in production over {window['start'] or '?'} to {window['end'] or '?'}"
-    elif window:
-        over = " in production"
     notices.print(
         f"[green]{verb} {summary['kind']} evidence for {escape(summary['workload'])}[/green]"
-        f"{escape(over)}: {stored} of {summary['entries']} entries stored at {at}."
+        f"{escape(_production_window(summary))}: {stored} of {summary['entries']} entries "
+        f"stored at {at}."
     )
     labels = (("Skipped", summary["skipped"]), ("Kept without a function", summary["unlinked"]))
     for label, counts in labels:
@@ -413,6 +408,16 @@ def _report_stored(
     if summary.get("low_signal"):
         notices.print(_low_signal_note(summary["low_signal"]).strip())
     _report_staleness(notices, summary, index_commit)
+
+
+def _production_window(summary: dict[str, Any]) -> str:
+    """`` in production over <start> to <end>`` for a production run; ``""`` otherwise."""
+    window = summary.get("window")
+    if not window:
+        return ""
+    if not (window["start"] or window["end"]):
+        return " in production"
+    return f" in production over {window['start'] or '?'} to {window['end'] or '?'}"
 
 
 def _report_staleness(notices: Any, summary: dict[str, Any], index_commit: str | None) -> None:
