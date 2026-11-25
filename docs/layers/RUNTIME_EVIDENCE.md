@@ -415,7 +415,7 @@ repowise evidence add statements.csv --workload "prod db"
 - The window starts at the earliest `stats_since` and ends at `captured_at`;
   without them it is unknown, as the counters run since their last reset.
 - The text is stored short (200 characters) with comments dropped and every
-  quoted string and number outside a `$n` parameter replaced by `?`, so no
+  quoted string (backslash escapes included) and number outside a `$n` parameter replaced by `?`, so no
   value reaches the index, whatever wrote the file.
 
 ### The `repowise-evidence-v1` document
@@ -455,7 +455,7 @@ they are joined.
 | `benchmark` | `name` (one per run, parameters included); optional location; `unit`, `lower_is_better`, `median`, `mean`, `min`, `max`, `stddev`, `rounds`, `iterations`, `allocs_per_op`, `bytes_per_op` (one value required) |
 | `test_timing` | `id` (`path::qualname`); optional location; `duration_s` and `outcome` (`passed`, `failed`, `skipped`, `error`; one required); optional `classname` (a dotted name, placed on its file at ingest, when there is no `path`) and `first_in_class` |
 | `query_count` | `scope` (`{"kind": "test" or "request", "id"}`, optional `items`: how many items the test or request ran over); `site` location; `statement_fp` (a lowercase hex digest of the normalized statement, 8 to 32 characters); `count`; optional `identical_max`, `total_ms` |
-| `route_latency` | `method` (one word, stored upper case); `route` (the template the framework routes by, starting with `/`; one with a query string or fragment is skipped as `not_a_route_template`); `count`; optional `p50_ms`, `p95_ms`, `total_ms`, `errors` |
+| `route_latency` | `method` (one word, stored upper case); `route` (the template the framework routes by, starting with `/`; one with a query string, a fragment or a segment that reads as a value (a number, an `@` handle, a long hex id or UUID) is skipped as `not_a_route_template`, so name such a segment `:id`); `count`; optional `p50_ms`, `p95_ms`, `total_ms`, `errors` |
 | `statement_stats` | `statement_fp` (a hex id or digest, 8 to 32 characters); `calls`; optional `query` (stored short and with every value masked, as above), `total_ms`, `mean_ms`, `rows` |
 
 - A **location** is `path` (repo-relative, forward slashes), `function` (the

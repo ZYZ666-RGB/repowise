@@ -188,6 +188,10 @@ def test_a_statement_stats_file_keeps_normalized_text_and_masks_values() -> None
         ("select 'a''b', E'x', 3.5e2 from t", "select ?, E?, ? from t"),
         ("select $tag$ secret $tag$ /* user=bob */ from t -- note", "select ? from t"),
         ("select 'unterminated", "select ?"),
+        # A backslash-escaped quote does not end the string.
+        (r"select * from t where a = E'it\'s secret'", "select * from t where a = E?"),
+        ("select 'a -- b', 'c /* d' from t", "select ?, ? from t"),
+        ("select .5, 0x1F, 1_000, 5.5.5, -3 from t1", "select ?, ?, ?, ?, -? from t1"),
         ("  \n\t ", None),
         (None, None),
     ],
@@ -246,6 +250,37 @@ def test_a_minimal_export_without_queryid_digests_the_text() -> None:
     assert doc.window_end == datetime(2026, 11, 26, 9, tzinfo=UTC)
 
 
+def test_a_csv_row_with_no_finite_count_is_skipped_and_a_backwards_window_dropped() -> None:
+    data = (
+        b"queryid,query,calls,total_exec_time,rows,stats_since,captured_at\n"
+        b"1,select $1,NaN,1.0,1,,\n"
+        b"2,select $1,2,inf,inf,2026-11-27 00:00:00+00,2026-11-26 00:00:00+00\n"
+        b"3,select $2,3,9.0,3,,\n"
+        b"3,select $2,1,,1,,\n"
+    )
+    doc = parse_evidence(json.dumps(profile_formats.get("pg-stat-statements").to_v1(data)))
+    by_fp = {e["statement_fp"]: e for e in doc.entries}
+    assert doc.skipped == {"unreadable_row": 1}
+    assert (by_fp[f"{2:016x}"]["total_ms"], by_fp[f"{2:016x}"]["rows"]) == (None, None)
+    # The mean covers only the calls whose time was exported.
+    assert (by_fp[f"{3:016x}"]["calls"], by_fp[f"{3:016x}"]["mean_ms"]) == (4, 3.0)
+    assert (doc.window_start, doc.window_end) == (None, None)
+
+
+@pytest.mark.parametrize(
+    "route", ["/users/12345/orders", "/users/alice@example.com", "/f/3fa85f64-5717-4562-b3fc"]
+)
+def test_a_route_with_a_value_in_it_is_not_a_template(route) -> None:
+    text = json.dumps(
+        {
+            "format": EVIDENCE_FORMAT,
+            "kind": "route_latency",
+            "routes": [{"method": "GET", "route": route, "count": 1}],
+        }
+    )
+    assert parse_evidence(text).skipped == {"not_a_route_template": 1}
+
+
 def test_a_csv_that_is_not_an_export_is_not_claimed() -> None:
     assert detect_profile_format(b"name,calls\nfoo,1\n") is None
     with pytest.raises(EvidenceFormatError, match="pg_stat_statements"):
@@ -260,6 +295,7 @@ def test_a_csv_that_is_not_an_export_is_not_claimed() -> None:
     [
         ("statement_stats", None, False, "production", None),
         ("route_latency", "production", True, "production", None),
+        ("route_latency", "production", False, None, "never from --class"),
         ("route_latency", "load_test", False, None, "production by what it measures"),
         ("profile", "production", False, None, "never from --class"),
         ("profile", "production", True, "production", None),

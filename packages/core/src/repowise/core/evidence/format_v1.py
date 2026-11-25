@@ -543,14 +543,33 @@ def query_entry(raw: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]
 
 #: An HTTP method as a route table names it (``GET``, ``ALL``), upper case.
 _METHOD_RE = re.compile(r"[A-Z]{1,16}")
+#: A path segment that is a value, not part of a template: a number, an email
+#: or other ``@`` handle, or a long hex id or UUID. Ceiling: a template with a
+#: literal numeric segment (``/v2/2024/report``) is refused too; name it
+#: ``:year`` in the file.
+_VALUE_SEGMENT_RE = re.compile(r"\d+|[^/]*@[^/]*|[0-9a-fA-F-]{16,}")
 #: Longest statement text kept: enough to name its tables and functions for
 #: the statement-site join, never a whole statement.
 STATEMENT_TEXT_MAX = 200
-_SQL_COMMENT_RE = re.compile(r"/\*.*?(?:\*/|$)|--[^\n]*", re.DOTALL)
-# Quoted text and numbers outside a parameter (``$1``) are values, never kept.
-_SQL_DOLLAR_RE = re.compile(r"\$([A-Za-z_]\w*)?\$.*?(?:\$\1\$|$)", re.DOTALL)
-_SQL_STRING_RE = re.compile(r"'(?:[^']|'')*(?:'|$)", re.DOTALL)
-_SQL_NUMBER_RE = re.compile(r"(?<![$\w.])\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b")
+# One left-to-right pass, so a quote inside a comment or a comment marker
+# inside a string is read as what it sits in. Quoted text and numbers outside
+# a parameter (``$1``) are values, never kept. A backslash escapes the next
+# character in every string: right for ``E'...'`` and for servers without
+# standard strings, and on a standard string it can only mask more.
+_SQL_TOKEN_RE = re.compile(
+    r"(?P<comment>/\*.*?(?:\*/|\Z)|--[^\n]*)"
+    r"|(?P<dollar>\$(?P<tag>[A-Za-z_]\w*)?\$.*?(?:\$(?P=tag)\$|\Z))"
+    r"|(?P<string>'(?:[^'\\]|\\.|'')*(?:'|\Z))"
+    # A number is any word that starts with a digit (``0x1F``, ``1_000``,
+    # ``3.5e2``, ``5.5.5``) or a dot and a digit (``.5``), unless it ends a
+    # parameter or a name (``$12``, ``t2``).
+    r"|(?P<number>(?<![$\w])\.?\d[\w.]*)",
+    re.DOTALL,
+)
+
+
+def _mask(match: re.Match[str]) -> str:
+    return " " if match.group("comment") is not None else "?"
 
 
 def statement_text(value: Any) -> str | None:
@@ -559,14 +578,12 @@ def statement_text(value: Any) -> str | None:
     :data:`STATEMENT_TEXT_MAX`; None for anything else.
 
     ``pg_stat_statements`` already replaces constants with ``$n``; this holds
-    for text from any other source too, so no value reaches the store.
+    for text from any other source too, so no value reaches the store. The
+    text is read as PostgreSQL: a double-quoted word is a name and is kept.
     """
     if not isinstance(value, str):
         return None
-    text = _SQL_COMMENT_RE.sub(" ", value)
-    text = _SQL_DOLLAR_RE.sub("?", text)
-    text = _SQL_STRING_RE.sub("?", text)
-    text = _SQL_NUMBER_RE.sub("?", text)
+    text = _SQL_TOKEN_RE.sub(_mask, value)
     text = " ".join("".join(c if ord(c) >= 0x20 else " " for c in text).split())
     if not text:
         return None
@@ -583,8 +600,14 @@ def route_entry(raw: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]
     if route is None:
         return None, "no_route" if reason == "no_name" else reason
     # A template (``/users/:id``), never a URL someone requested: a query
-    # string or a fragment may carry what they typed.
-    if not route.startswith("/") or "?" in route or "#" in route:
+    # string, a fragment or a segment that reads as a value may carry what
+    # they typed or who they are.
+    if (
+        not route.startswith("/")
+        or "?" in route
+        or "#" in route
+        or any(_VALUE_SEGMENT_RE.fullmatch(part) for part in route.split("/"))
+    ):
         return None, "not_a_route_template"
     count = _count(raw.get("count"))
     if count is None:

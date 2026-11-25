@@ -249,20 +249,20 @@ def run_class(
     """``(class, None)``: the workload class a run of *kind* is stored with,
     or ``(None, why)`` when *given* cannot be.
 
-    ``production`` is never typed. A production-only kind (``route_latency``,
-    ``statement_stats``) is production by what it measures, so it takes no
-    class, or ``production``. Any other kind is production only when
+    ``production`` is never typed: it is refused unless *verified*. A
+    production-only kind (``route_latency``, ``statement_stats``) is
+    production by what it measures, so it takes no class. Any other kind is production only when
     *verified* (a source on the evidence-source seam, or an upload the host
     verified, such as CI with OIDC) and the kind allows it. Every other class
     must be named and allowed for the kind.
     """
     spec = evidence_kinds[kind]
+    if given == "production" and not verified:
+        return None, PRODUCTION_FLAG_REFUSAL
     if spec.production_only:
         if given in (None, "production"):
             return "production", None
         return None, f"a {kind} run is production by what it measures; leave --class out."
-    if given == "production" and not verified:
-        return None, PRODUCTION_FLAG_REFUSAL
     if given is None:
         return None, "name the workload class: one of " + ", ".join(FLAG_WORKLOAD_CLASSES) + "."
     if given not in spec.classes:

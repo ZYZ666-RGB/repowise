@@ -117,7 +117,7 @@ async def test_the_same_file_at_the_same_commit_restamps_the_run(async_session) 
     [
         ({"key": "k1", "commit": "b" * 40}, 2),  # another commit is another measurement
         ({"key": "k2", "commit": "a" * 40}, 2),  # other content at the same commit
-        ({"key": "k1", "commit": None}, 2),  # no commit: cannot be told apart
+        ({"key": "k1", "commit": None}, 2),  # no commit is not the stored commit
     ],
 )
 async def test_other_measurements_append(async_session, second, expected_runs) -> None:
@@ -134,6 +134,24 @@ async def test_other_measurements_append(async_session, second, expected_runs) -
     assert write.restamped is False
     assert await _count(async_session, EvidenceRun) == expected_runs
     assert await _count(async_session, EvidenceSymbolCost) == 4
+
+
+async def test_a_production_file_with_no_commit_added_again_restamps(async_session) -> None:
+    repo = await insert_repo(async_session)
+    first = await save_evidence_run(
+        async_session, repo.id, _run(commit=None), _costs(2), history_runs=5, max_runs=50
+    )
+    again = await save_evidence_run(
+        async_session, repo.id, _run(commit=None), _costs(2), history_runs=5, max_runs=50
+    )
+    other = await save_evidence_run(
+        async_session, repo.id, _run("k2", commit=None), _costs(2), history_runs=5, max_runs=50
+    )
+    await async_session.commit()
+
+    assert (again.restamped, again.run_id) == (True, first.run_id)
+    assert other.restamped is False
+    assert await _count(async_session, EvidenceRun) == 2
 
 
 async def test_pruning_drops_the_oldest_runs_of_the_kind_and_their_rows(async_session) -> None:

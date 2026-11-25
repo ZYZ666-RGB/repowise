@@ -78,8 +78,10 @@ async def save_evidence_run(
     anything is written. A run whose ``run_key`` and commit match a stored
     run is one measurement ingested twice: the stored run is restamped and
     nothing else is written, like ``coverage._record_ingest``, so ``run_key``
-    must cover everything the run row records. A run with no commit is
-    always new, since it cannot be told apart from another. Pruning keeps
+    must cover everything the run row records. A run with no commit (a
+    production window whose deployed commit is unknown) matches only a stored
+    run with no commit, by ``run_key`` alone: the same file added again, by a
+    nightly job, is one measurement. Pruning keeps
     *history_runs* per workload and *max_runs* per kind, never dropping a
     workload's newest run (:func:`prune_evidence_runs`).
     """
@@ -97,26 +99,27 @@ async def save_evidence_run(
     _refuse_repeated_keys(table, filled)
     at = run.get("ingested_at") or _now_utc()
     commit = run.get("commit_sha")
-    if commit is not None:
-        same = (
-            await session.execute(
-                select(EvidenceRun)
-                .where(
-                    EvidenceRun.repository_id == repository_id,
-                    EvidenceRun.run_key == run["run_key"],
-                    EvidenceRun.commit_sha == commit,
-                )
-                .order_by(EvidenceRun.ingested_at.desc())
-                .limit(1)
+    same = (
+        await session.execute(
+            select(EvidenceRun)
+            .where(
+                EvidenceRun.repository_id == repository_id,
+                EvidenceRun.run_key == run["run_key"],
+                EvidenceRun.commit_sha.is_(None)
+                if commit is None
+                else EvidenceRun.commit_sha == commit,
             )
-        ).scalar_one_or_none()
-        if same is not None:
-            same.ingested_at = at
-            # A run stored before the fold existed gets it from the same file.
-            if same.timing_summary_json is None and run.get("timing_summary_json"):
-                same.timing_summary_json = run["timing_summary_json"]
-            await session.flush()
-            return EvidenceWrite(same.id, restamped=True, rows_written=0, runs_pruned=0)
+            .order_by(EvidenceRun.ingested_at.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if same is not None:
+        same.ingested_at = at
+        # A run stored before the fold existed gets it from the same file.
+        if same.timing_summary_json is None and run.get("timing_summary_json"):
+            same.timing_summary_json = run["timing_summary_json"]
+        await session.flush()
+        return EvidenceWrite(same.id, restamped=True, rows_written=0, runs_pruned=0)
 
     # One savepoint, so a failed row batch leaves no run without its rows.
     async with session.begin_nested():

@@ -31,6 +31,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import io
+import math
 from datetime import datetime
 from typing import Any
 
@@ -71,9 +72,10 @@ def _number(value: str | None) -> float | None:
     if value is None or not value.strip():
         return None
     try:
-        return float(value)
+        number = float(value)
     except ValueError:
         return None
+    return number if math.isfinite(number) else None
 
 
 def _first(row: dict[str, str], names: tuple[str, ...]) -> str | None:
@@ -146,11 +148,13 @@ def to_v1(data: bytes) -> dict[str, Any]:
                 "rows": None,
                 "_mean": _number(_first(row, _MEAN)),
                 "_parts": 0,
+                "_timed_calls": 0,
             },
         )
         entry["calls"] += int(calls)
         if total is not None:
             entry["total_ms"] = (entry["total_ms"] or 0.0) + total
+            entry["_timed_calls"] += int(calls)
         if rows is not None and rows == int(rows):
             entry["rows"] = (entry["rows"] or 0) + int(rows)
         entry["_parts"] += 1
@@ -160,11 +164,11 @@ def to_v1(data: bytes) -> dict[str, Any]:
             ends.append(captured)
     statements = []
     for entry in totals.values():
-        parts, mean = entry.pop("_parts"), entry.pop("_mean")
+        parts, mean, timed = entry.pop("_parts"), entry.pop("_mean"), entry.pop("_timed_calls")
         if parts > 1 or mean is None:
-            # Summed over users and databases: the mean of the sum.
-            total, calls = entry["total_ms"], entry["calls"]
-            mean = total / calls if total is not None and calls else None
+            # Summed over users and databases: the summed time over the calls it covers.
+            total = entry["total_ms"]
+            mean = total / timed if total is not None and timed else None
         entry["mean_ms"] = mean
         statements.append(entry)
     document: dict[str, Any] = {
@@ -175,12 +179,15 @@ def to_v1(data: bytes) -> dict[str, Any]:
     }
     if skipped:
         document["skipped"] = {"unreadable_row": skipped}
-    if starts or ends:
-        # Text times compare in order only with one offset; sort parsed ones.
-        document["window"] = {
-            "start": min(starts, key=datetime.fromisoformat) if starts else None,
-            "end": max(ends, key=datetime.fromisoformat) if ends else None,
-        }
+    # Text times compare in order only with one offset; sort parsed ones.
+    start = min(starts, key=datetime.fromisoformat) if starts else None
+    end = max(ends, key=datetime.fromisoformat) if ends else None
+    # A start after the end (clocks that disagree, an edited file) says
+    # nothing about the window, so it is left unknown rather than refused.
+    if start and end and datetime.fromisoformat(start) > datetime.fromisoformat(end):
+        start = end = None
+    if start or end:
+        document["window"] = {"start": start, "end": end}
     return document
 
 
