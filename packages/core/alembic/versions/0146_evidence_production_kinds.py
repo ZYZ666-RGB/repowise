@@ -29,7 +29,7 @@ depends_on: str | Sequence[str] | None = None
 _RUN_COLUMNS = (
     ("window_start", sa.DateTime(timezone=True)),
     ("window_end", sa.DateTime(timezone=True)),
-    ("base_commit_sha", sa.String(40)),
+    ("base_commit_sha", sa.String(64)),
 )
 _NO_ROWID = {"sqlite_with_rowid": False}
 

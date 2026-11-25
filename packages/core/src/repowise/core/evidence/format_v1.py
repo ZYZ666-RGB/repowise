@@ -551,15 +551,18 @@ _VALUE_SEGMENT_RE = re.compile(r"\d+|[^/]*@[^/]*|[0-9a-fA-F-]{16,}")
 #: Longest statement text kept: enough to name its tables and functions for
 #: the statement-site join, never a whole statement.
 STATEMENT_TEXT_MAX = 200
-# One left-to-right pass, so a quote inside a comment or a comment marker
-# inside a string is read as what it sits in. Quoted text and numbers outside
-# a parameter (``$1``) are values, never kept. A backslash escapes the next
-# character in every string: right for ``E'...'`` and for servers without
-# standard strings, and on a standard string it can only mask more.
+# One left-to-right pass of PostgreSQL's lexical rules, so a quote inside a
+# comment, a name or another string is read as what it sits in. Quoted text
+# and numbers outside a parameter (``$1``) are values, never kept; a
+# double-quoted name is kept as written. A backslash escapes the next
+# character only in an ``E'...'`` string: in a standard string it is a
+# character like any other.
 _SQL_TOKEN_RE = re.compile(
     r"(?P<comment>/\*.*?(?:\*/|\Z)|--[^\n]*)"
+    r"|(?P<name>\"(?:[^\"]|\"\")*(?:\"|\Z))"
     r"|(?P<dollar>\$(?P<tag>[A-Za-z_]\w*)?\$.*?(?:\$(?P=tag)\$|\Z))"
-    r"|(?P<string>'(?:[^'\\]|\\.|'')*(?:'|\Z))"
+    r"|(?P<escaped>(?<!\w)[Ee]'(?:[^'\\]|\\.|'')*(?:'|\Z))"
+    r"|(?P<string>'(?:[^']|'')*(?:'|\Z))"
     # A number is any word that starts with a digit (``0x1F``, ``1_000``,
     # ``3.5e2``, ``5.5.5``) or a dot and a digit (``.5``), unless it ends a
     # parameter or a name (``$12``, ``t2``).
@@ -569,6 +572,8 @@ _SQL_TOKEN_RE = re.compile(
 
 
 def _mask(match: re.Match[str]) -> str:
+    if match.group("name") is not None:
+        return match.group("name")
     return " " if match.group("comment") is not None else "?"
 
 

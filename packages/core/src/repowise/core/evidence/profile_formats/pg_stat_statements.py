@@ -90,7 +90,7 @@ def _fingerprint(row: dict[str, str]) -> str | None:
             return f"{int(raw) & 0xFFFFFFFFFFFFFFFF:016x}"
         except ValueError:
             return None
-    text = statement_text(row.get("query"))
+    text = statement_text(_readable_query(row))
     if text is None:
         return None
     return hashlib.blake2b(text.encode("utf-8"), digest_size=8).hexdigest()
@@ -129,6 +129,17 @@ def _reader(data: bytes) -> csv.DictReader[str]:
     return reader
 
 
+#: What ``pg_stat_statements`` shows for a statement another role ran.
+_HIDDEN_QUERY = "<insufficient privilege>"
+
+
+def _readable_query(row: dict[str, str]) -> str | None:
+    query = row.get("query")
+    if query is None or not query.strip() or query.strip() == _HIDDEN_QUERY:
+        return None
+    return query
+
+
 def _add_row(totals: dict[str, dict[str, Any]], row: dict[str, str]) -> bool:
     """Fold *row* into its statement's entry; False when the row cannot be read."""
     fp = _fingerprint(row)
@@ -139,7 +150,7 @@ def _add_row(totals: dict[str, dict[str, Any]], row: dict[str, str]) -> bool:
         fp,
         {
             "statement_fp": fp,
-            "query": row.get("query"),
+            "query": None,
             "calls": 0,
             "total_ms": None,
             "rows": None,
@@ -150,6 +161,9 @@ def _add_row(totals: dict[str, dict[str, Any]], row: dict[str, str]) -> bool:
     )
     entry["calls"] += int(calls)
     entry["_parts"] += 1
+    # The first row that shows the text: another role's row reads as a placeholder.
+    if entry["query"] is None:
+        entry["query"] = _readable_query(row)
     total = _number(_first(row, _TOTAL))
     if total is not None:
         entry["total_ms"] = (entry["total_ms"] or 0.0) + total
@@ -191,14 +205,22 @@ def to_v1(data: bytes) -> dict[str, Any]:
     skipped = 0
     starts: list[str] = []
     ends: list[str] = []
-    for row in _reader(data):
-        if not _add_row(totals, row):
-            skipped += 1
-            continue
-        if since := _instant(row.get("stats_since")):
-            starts.append(since)
-        if captured := _instant(row.get("captured_at")):
-            ends.append(captured)
+    try:
+        for row in _reader(data):
+            if not _add_row(totals, row):
+                skipped += 1
+                continue
+            if since := _instant(row.get("stats_since")):
+                starts.append(since)
+            if captured := _instant(row.get("captured_at")):
+                ends.append(captured)
+    except csv.Error as exc:
+        # A field past the csv module's limit, or a malformed line.
+        raise EvidenceFormatError(
+            f"the pg_stat_statements CSV cannot be read: {exc}",
+            "export it again with psql --csv; select left(query, 1000) as query to keep "
+            "the text short",
+        ) from None
     document: dict[str, Any] = {
         "format": EVIDENCE_FORMAT,
         "kind": "statement_stats",

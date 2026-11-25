@@ -415,7 +415,7 @@ repowise evidence add statements.csv --workload "prod db"
 - The window starts at the earliest `stats_since` and ends at `captured_at`;
   without them it is unknown, as the counters run since their last reset.
 - The text is stored short (200 characters) with comments dropped and every
-  quoted string (backslash escapes included) and number outside a `$n` parameter replaced by `?`, so no
+  quoted string (a backslash escapes only in `E'...'`) and number outside a `$n` parameter replaced by `?`, so no
   value reaches the index, whatever wrote the file.
 
 ### The `repowise-evidence-v1` document

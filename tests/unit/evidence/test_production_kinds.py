@@ -193,11 +193,20 @@ def test_a_statement_stats_file_keeps_normalized_text_and_masks_values() -> None
     ("text", "stored"),
     [
         ("select $1, $12 from t2", "select $1, $12 from t2"),
-        ("select 'a''b', E'x', 3.5e2 from t", "select ?, E?, ? from t"),
+        ("select 'a''b', E'x', 3.5e2 from t", "select ?, ?, ? from t"),
         ("select $tag$ secret $tag$ /* user=bob */ from t -- note", "select ? from t"),
         ("select 'unterminated", "select ?"),
-        # A backslash-escaped quote does not end the string.
-        (r"select * from t where a = E'it\'s secret'", "select * from t where a = E?"),
+        # A backslash escapes a quote only in an E string; in a standard one it is text.
+        (r"select * from t where a = E'it\'s secret'", "select * from t where a = ?"),
+        (
+            r"select * from t where path = '\' and owner = 'alice'",
+            "select * from t where path = ? and owner = ?",
+        ),
+        # An apostrophe inside a double-quoted name opens no string.
+        (
+            """select "user's_id" from t where e = 'a@b.c'""",
+            """select "user's_id" from t where e = ?""",
+        ),
         ("select 'a -- b', 'c /* d' from t", "select ?, ? from t"),
         ("select .5, 0x1F, 1_000, 5.5.5, -3 from t1", "select ?, ?, ?, ?, -? from t1"),
         ("  \n\t ", None),
@@ -287,6 +296,33 @@ def test_a_route_with_a_value_in_it_is_not_a_template(route) -> None:
         }
     )
     assert parse_evidence(text).skipped == {"not_a_route_template": 1}
+
+
+def test_a_hidden_statement_row_never_hides_the_text_a_later_row_shows() -> None:
+    data = (
+        b"queryid,query,calls,total_exec_time\n"
+        b"9,<insufficient privilege>,1,1.0\n"
+        b"9,select * from t where id = $1,2,2.0\n"
+        b",<insufficient privilege>,5,5.0\n"
+    )
+    doc = parse_evidence(json.dumps(profile_formats.get("pg-stat-statements").to_v1(data)))
+    (entry,) = doc.entries
+    assert (entry["query"], entry["calls"]) == ("select * from t where id = $1", 3)
+    # Neither an id nor readable text: nothing names the statement.
+    assert doc.skipped == {"unreadable_row": 1}
+
+
+def test_a_csv_field_past_the_csv_limit_is_refused_with_its_reason() -> None:
+    import csv
+
+    long_query = b"select " + b"a" * (csv.field_size_limit() + 10)
+    data = b"queryid,query,calls,total_exec_time\n1," + long_query + b",1,1.0\n"
+    with pytest.raises(EvidenceFormatError, match="cannot be read"):
+        profile_formats.get("pg-stat-statements").to_v1(data)
+
+
+def test_a_base_commit_column_holds_a_sha256_commit() -> None:
+    assert EvidenceRun.__table__.c.base_commit_sha.type.length == 64
 
 
 def test_a_csv_that_is_not_an_export_is_not_claimed() -> None:
