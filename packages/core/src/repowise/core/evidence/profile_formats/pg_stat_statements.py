@@ -111,8 +111,8 @@ def _instant(value: str | None) -> str | None:
     return at.isoformat() if at.tzinfo is not None else None
 
 
-def to_v1(data: bytes) -> dict[str, Any]:
-    """The whole export as a v1 ``statement_stats`` document; entries are checked by the v1 parser."""
+def _reader(data: bytes) -> csv.DictReader[str]:
+    """The export's rows by lower-case column name, or the refusal."""
     try:
         text = data.decode("utf-8-sig")
     except UnicodeDecodeError:
@@ -126,68 +126,89 @@ def to_v1(data: bytes) -> dict[str, Any]:
             _HINT,
         )
     reader.fieldnames = columns
+    return reader
+
+
+def _add_row(totals: dict[str, dict[str, Any]], row: dict[str, str]) -> bool:
+    """Fold *row* into its statement's entry; False when the row cannot be read."""
+    fp = _fingerprint(row)
+    calls = _number(row.get("calls"))
+    if fp is None or calls is None or calls != int(calls) or calls < 0:
+        return False
+    entry = totals.setdefault(
+        fp,
+        {
+            "statement_fp": fp,
+            "query": row.get("query"),
+            "calls": 0,
+            "total_ms": None,
+            "rows": None,
+            "_mean": _number(_first(row, _MEAN)),
+            "_parts": 0,
+            "_timed_calls": 0,
+        },
+    )
+    entry["calls"] += int(calls)
+    entry["_parts"] += 1
+    total = _number(_first(row, _TOTAL))
+    if total is not None:
+        entry["total_ms"] = (entry["total_ms"] or 0.0) + total
+        entry["_timed_calls"] += int(calls)
+    rows = _number(row.get("rows"))
+    if rows is not None and rows == int(rows):
+        entry["rows"] = (entry["rows"] or 0) + int(rows)
+    return True
+
+
+def _finished(entry: dict[str, Any]) -> dict[str, Any]:
+    """*entry* with its mean: the export's own for one row, else the summed
+    time over the calls it covers (rows of several users and databases)."""
+    parts, mean, timed = entry.pop("_parts"), entry.pop("_mean"), entry.pop("_timed_calls")
+    if parts > 1 or mean is None:
+        total = entry["total_ms"]
+        mean = total / timed if total is not None and timed else None
+    entry["mean_ms"] = mean
+    return entry
+
+
+def _window(starts: list[str], ends: list[str]) -> dict[str, Any] | None:
+    """The earliest ``stats_since`` to the latest ``captured_at``; None when unknown.
+
+    A start after the end (clocks that disagree, an edited file) says nothing
+    about the window, so it is left unknown rather than refused.
+    """
+    # Text times compare in order only with one offset; sort parsed ones.
+    start = min(starts, key=datetime.fromisoformat) if starts else None
+    end = max(ends, key=datetime.fromisoformat) if ends else None
+    if start and end and datetime.fromisoformat(start) > datetime.fromisoformat(end):
+        return None
+    return {"start": start, "end": end} if start or end else None
+
+
+def to_v1(data: bytes) -> dict[str, Any]:
+    """The whole export as a v1 ``statement_stats`` document; entries are checked by the v1 parser."""
     totals: dict[str, dict[str, Any]] = {}
     skipped = 0
     starts: list[str] = []
     ends: list[str] = []
-    for row in reader:
-        fp = _fingerprint(row)
-        calls = _number(row.get("calls"))
-        if fp is None or calls is None or calls != int(calls) or calls < 0:
+    for row in _reader(data):
+        if not _add_row(totals, row):
             skipped += 1
             continue
-        total = _number(_first(row, _TOTAL))
-        rows = _number(row.get("rows"))
-        entry = totals.setdefault(
-            fp,
-            {
-                "statement_fp": fp,
-                "query": row.get("query"),
-                "calls": 0,
-                "total_ms": None,
-                "rows": None,
-                "_mean": _number(_first(row, _MEAN)),
-                "_parts": 0,
-                "_timed_calls": 0,
-            },
-        )
-        entry["calls"] += int(calls)
-        if total is not None:
-            entry["total_ms"] = (entry["total_ms"] or 0.0) + total
-            entry["_timed_calls"] += int(calls)
-        if rows is not None and rows == int(rows):
-            entry["rows"] = (entry["rows"] or 0) + int(rows)
-        entry["_parts"] += 1
         if since := _instant(row.get("stats_since")):
             starts.append(since)
         if captured := _instant(row.get("captured_at")):
             ends.append(captured)
-    statements = []
-    for entry in totals.values():
-        parts, mean, timed = entry.pop("_parts"), entry.pop("_mean"), entry.pop("_timed_calls")
-        if parts > 1 or mean is None:
-            # Summed over users and databases: the summed time over the calls it covers.
-            total = entry["total_ms"]
-            mean = total / timed if total is not None and timed else None
-        entry["mean_ms"] = mean
-        statements.append(entry)
     document: dict[str, Any] = {
         "format": EVIDENCE_FORMAT,
         "kind": "statement_stats",
         "tool": {"name": "pg_stat_statements"},
-        "statements": statements,
+        "statements": [_finished(entry) for entry in totals.values()],
     }
     if skipped:
         document["skipped"] = {"unreadable_row": skipped}
-    # Text times compare in order only with one offset; sort parsed ones.
-    start = min(starts, key=datetime.fromisoformat) if starts else None
-    end = max(ends, key=datetime.fromisoformat) if ends else None
-    # A start after the end (clocks that disagree, an edited file) says
-    # nothing about the window, so it is left unknown rather than refused.
-    if start and end and datetime.fromisoformat(start) > datetime.fromisoformat(end):
-        start = end = None
-    if start or end:
-        document["window"] = {"start": start, "end": end}
+    if (window := _window(starts, ends)) is not None:
+        document["window"] = window
     return document
 
 
