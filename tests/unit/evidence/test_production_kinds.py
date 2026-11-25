@@ -37,9 +37,17 @@ from repowise.core.persistence.models import (
     EvidenceRun,
     EvidenceStatementStats,
 )
-from tests.unit.evidence.test_add import _ingest, indexed  # noqa: F401 - fixture
+from tests.unit.cli.test_evidence_cmd import _git_repo, _index
+from tests.unit.evidence.test_add import _ingest
 
 FIXTURES = Path(__file__).parent / "fixtures" / "production"
+
+
+@pytest.fixture
+def indexed(tmp_path: Path) -> tuple[Path, str]:
+    head = _git_repo(tmp_path)
+    _index(tmp_path)
+    return tmp_path, head
 
 
 def _fixture(name: str) -> bytes:
@@ -330,7 +338,7 @@ def _stored_production(root: Path) -> tuple[list, list, list]:
     return asyncio.run(run())
 
 
-def test_production_files_store_their_rows_with_no_class_and_no_commit(indexed) -> None:  # noqa: F811
+def test_production_files_store_their_rows_with_no_class_and_no_commit(indexed) -> None:
     root, _head = indexed
 
     routes = _ingest(root, _fixture("route_latency.json"), workload="api", workload_class=None)
@@ -367,7 +375,7 @@ def test_production_files_store_their_rows_with_no_class_and_no_commit(indexed) 
         ({"workload_class": "load_test"}, "production by what it measures"),
     ],
 )
-def test_a_production_file_refuses_a_typed_class(indexed, options, message) -> None:  # noqa: F811
+def test_a_production_file_refuses_a_typed_class(indexed, options, message) -> None:
     root, _head = indexed
     with pytest.raises(EvidenceRefusedError, match=message) as refused:
         _ingest(root, _fixture("statement_stats.json"), workload="db", **options)
